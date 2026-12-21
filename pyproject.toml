@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "specdecode"
+version = "0.1.0"
+description = "A from-scratch LLM inference engine: continuous batching, paged KV cache, prefix caching and speculative decoding with a trained draft."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.4",
+  "safetensors",
+  "numpy",
+  "scipy",
+  "transformers>=4.51",   # tokenizer + correctness oracle only; the model is ours
+  "fastapi",
+  "uvicorn",
+  "httpx",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "openai"]
+bench = ["matplotlib", "datasets", "openai"]
+
+[tool.setuptools.packages.find]
+include = ["specdecode*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "gpu: needs a CUDA GPU (and usually downloaded Qwen3 weights)",
+  "slow: long-running CPU test (full-size statistical runs)",
+]
+addopts = "-m 'not gpu and not slow'"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E731", "B905"]
