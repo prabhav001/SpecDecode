@@ -204,3 +204,14 @@ def test_measured_tokens_per_step_matches_theory(our_model, our_draft, prompts):
         / st["predicted_tokens_per_step"]
         < 0.1
     )
+
+
+def test_per_token_itl_is_not_emission_gap(our_model):
+    """All drafts accepted -> 5 tokens per emission. Per-token ITL must average to TPOT, while the
+    raw emission gaps are ~5x larger (the bug: reporting those as ITL penalised speculation)."""
+    llm = make_llm(our_model, our_model, num_speculative_tokens=4)
+    m = llm.generate([list(range(10, 40))], SamplingParams(max_tokens=64, **GREEDY))[0].metrics
+    assert len(m["itl"]) == m["output_tokens"] - 1
+    assert sum(m["itl"]) / len(m["itl"]) == pytest.approx(m["tpot"], rel=1e-9)
+    assert m["tokens_per_emission"] > 4
+    assert len(m["emission_gaps"]) < len(m["itl"]) / 4

@@ -134,7 +134,10 @@ class AsyncEngine:
         if last is None:
             m.ttft.observe(now - s.arrival_time)
         else:
-            m.itl.observe(now - last)
+            gap, k = now - last, len(o.new_token_ids)
+            m.emission_gap.observe(gap)
+            for _ in range(k):  # per-token ITL: a speculative emission's gap is shared by its k tokens
+                m.itl.observe(gap / k)
         self._last_emit[o.seq_id] = now
         if o.finished:
             self._last_emit.pop(o.seq_id, None)

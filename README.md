@@ -2,15 +2,17 @@
 
 An LLM inference engine written from scratch in PyTorch: **continuous batching, a paged KV cache,
 prefix caching and speculative decoding with a draft model you train yourself**, behind an
-OpenAI-compatible streaming API. It's benchmarked on one GPU to answer a question few projects
-measure:
+OpenAI-compatible streaming API. The question it is built to answer:
 
-> **At what batch size does speculative decoding stop paying off?**
+> **Can a roofline model predict the batch size and context length at which speculative decoding stops
+> paying off on a given GPU, and how far do a cheap trained draft and an adaptive controller move that
+> boundary?**
 
 > **Status:** all six steps of the build guide are implemented, and the parts that don't need a GPU
-> are tested (83 CPU tests against Hugging Face as the oracle). The numbers below are still empty
-> because they come from a GPU run. See [`docs/PLAN.md`](docs/PLAN.md) for the full plan, what's left,
-> and which machine does what.
+> are tested (91 CPU tests, with Hugging Face as the reference). A [critical review](docs/REVIEW.md)
+> found that the engine's overhead would dominate any speed-up measured today, so no speculation numbers
+> are published until the engine passes a roofline gate. [`docs/PLAN.md`](docs/PLAN.md) has the
+> revised plan, what's left, and which machine does what.
 
 <!-- Headline plots go here once bench_results/ has real runs:
 ![throughput](docs/img/throughput_vs_batch.png) ![speculation](docs/img/spec_speedup_vs_batch.png) -->
@@ -109,7 +111,7 @@ writes and our loader reads. `pytest -m gpu` repeats them on the real models.
   speculative samples at temperature 1.0. It bins tokens 2–3 by pair (top 50 pairs plus "other") and
   runs a chi-square test of homogeneity. The correct algorithm gives p > 0.01. **With the residual step
   deliberately removed, the same test gives p < 1e-6**, so the test catches the bug. The verification
-  rule is also tested on its own against synthetic distributions (200,000 draws).
+  rule is also tested on its own against synthetic probability distributions (200,000 draws).
 * **Draft distillation works end to end.** In miniature: engine-generated soft labels train a
   distilled draft, and α rises on held-out prompts (0.34 → 0.43 on the toy pair).
 * Every benchmark JSON records the GPU, driver, CUDA, PyTorch, Triton and transformers versions, git
@@ -143,12 +145,30 @@ writes and our loader reads. `pytest -m gpu` repeats them on the real models.
 
 ---
 
+## Benchmark rules
+
+Fixed before any numbers were seen. Each one closes a known way speculative-decoding benchmarks mislead:
+
+* **Real prompts.** Speculative benchmarks refuse random-token prompts unless `--allow-synthetic` is
+  given: random inputs skew acceptance (SPEED-Bench measured a ~23% throughput overestimate). Every
+  result JSON records its `workload`, and plots built from synthetic prompts say so.
+* **Natural stopping.** Requests stop at EOS; `--max-tokens` is only a cap. Forcing extra tokens makes the
+  model repeat itself, which inflates acceptance. Engines are compared by token throughput.
+* **Per-token latency.** A speculative step emits several tokens at once, so the gap between emissions
+  isn't an inter-token latency. ITL divides each gap among the tokens delivered, TPOT uses the server's
+  token count, and raw `emission_gaps` are reported separately.
+* Warm-up before timing, `torch.cuda.synchronize()` around timed regions, p50/p95 over ≥ 5 runs, and one
+  JSON per run with hardware, versions, git commit and raw timings. Plots come only from those files.
+
+---
+
 ## Results (to be filled from `bench_results/*.json`; plots from `python -m specdecode.bench.plots`)
 
 | Metric | What it shows | Result |
 |---|---|---|
 | Throughput (tok/s) at batch 1, 8, 32 vs HF generate | the engine is real | _pending_ |
-| TTFT and inter-token latency, p50/p95 | user-facing latency | _pending_ |
+| TTFT, time per output token (TPOT), per-token ITL, p50/p95 | user-facing latency | _pending_ |
+| Achieved bandwidth at batch 1 vs the weight-read floor | the engine is fast enough for speculation results to mean anything | _pending_ |
 | Accepted tokens per verification step: off-the-shelf vs distilled draft | value of training the draft | _pending_ |
 | Speculative speed-up at batch 1 vs batch 32, crossover batch | where speculation stops helping | _pending_ |
 | Perplexity and speed for BF16 / INT8 / INT4 | the compression trade-off | _pending_ |
@@ -164,7 +184,7 @@ writes and our loader reads. `pytest -m gpu` repeats them on the real models.
 ### Where it is slower than vLLM, and why
 
 _To be written from measurements._ The expected causes are the gather-based attention read, per-step
-Python metadata building, and no CUDA graphs. `docs/PLAN.md` §5 ranks them.
+Python metadata building, and no CUDA graphs. Phase 1 of `docs/PLAN.md` addresses them.
 
 ---
 
@@ -186,3 +206,11 @@ Individual commands are documented at the top of each script in `specdecode/benc
 * nano-vllm: a compact reference engine (prefix caching, paged KV, CUDA graphs)
 * EAGLE, Medusa: trained draft heads for speculative decoding
 * Triton: kernel language and `triton.testing.do_bench`
+* Liu et al., 2026, *Speculative Decoding: Performance or Illusion?* (SpecDecode-Bench, MLSys 2026),
+  [arXiv 2601.11580](https://arxiv.org/abs/2601.11580): speculation in vLLM across variants and batch sizes
+* *SPEED-Bench* (NVIDIA, 2026), [arXiv 2604.09557](https://arxiv.org/abs/2604.09557): diverse workloads;
+  why random-token benchmarks mislead
+* *TurboSpec* (formerly SmartSpec), [arXiv 2406.14066](https://arxiv.org/abs/2406.14066): goodput-driven
+  adaptive speculation length
+* *MagicDec*, [arXiv 2408.11049](https://arxiv.org/abs/2408.11049): speculation at large batch with long contexts
+* See [`docs/REVIEW.md`](docs/REVIEW.md) for the full list and how each one shaped the plan

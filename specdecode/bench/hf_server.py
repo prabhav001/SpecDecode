@@ -52,11 +52,14 @@ def create_app(model_path: str, dtype=torch.bfloat16) -> FastAPI:
         if body.get("ignore_eos"):
             kw["min_new_tokens"] = n
 
+        result: dict = {}
+
         def work():
             with lock, torch.inference_mode():
-                model.generate(x, **kw)
+                result["out"] = model.generate(x, **kw)
 
-        threading.Thread(target=work, daemon=True).start()
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
 
         async def events():
             it = iter(streamer)
@@ -67,9 +70,13 @@ def create_app(model_path: str, dtype=torch.bfloat16) -> FastAPI:
                     break
                 if piece:
                     yield f"data: {json.dumps({'choices': [{'index': 0, 'text': piece}]})}\n\n"
-            usage = {"prompt_tokens": len(ids), "completion_tokens": n}
+            await loop.run_in_executor(None, worker.join)
+            generated = int(result["out"].shape[1] - len(ids)) if "out" in result else 0
+            usage = {"prompt_tokens": len(ids), "completion_tokens": generated}
             final = {
-                "choices": [{"index": 0, "text": "", "finish_reason": "length"}],
+                "choices": [
+                    {"index": 0, "text": "", "finish_reason": "length" if generated >= n else "stop"}
+                ],
                 "usage": usage,
                 "created": int(time.time()),
             }

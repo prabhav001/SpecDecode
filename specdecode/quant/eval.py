@@ -54,6 +54,7 @@ def perplexity(model, ids: torch.Tensor, window: int = 1024, max_windows: int | 
 def decode_speed(model, batch: int, prompt_len: int = 128, out_len: int = 128, runs: int = 3) -> float:
     llm = LLM(model, dtype=next(model.parameters()).dtype, max_num_seqs=batch)
     prompt = list(range(1000, 1000 + prompt_len))
+    # no speculation here: fixed lengths and a synthetic prompt are fine for dense decode speed
     params = SamplingParams(temperature=0, max_tokens=out_len, ignore_eos=True)
     llm.generate([prompt] * batch, SamplingParams(temperature=0, max_tokens=8, ignore_eos=True))  # warm-up
     best = []

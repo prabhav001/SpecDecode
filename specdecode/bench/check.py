@@ -4,7 +4,7 @@
     python -m specdecode.bench.check --model models/Qwen3-1.7B --update-baseline
 
 Runs a fixed small workload and compares with ``bench_results/baseline.json``:
-fails (exit 1) if throughput drops, or p95 TTFT / ITL rises, by more than
+fails (exit 1) if throughput drops, or p95 TTFT / per-token ITL rises, by more than
 --tolerance (5%). Demonstrate it catches a slowdown with
 ``SPECDECODE_INJECT_SLEEP_MS=5 python -m specdecode.bench.check ...``.
 Attach its output to the pull request.
@@ -36,7 +36,7 @@ def measure(args) -> dict:
         max_num_seqs=max(args.batch_sizes),
         seed=args.seed,
     )
-    reqs = get_requests(args, llm.tokenizer if args.prompts else None)
+    reqs = get_requests(args, llm.tokenizer if args.prompts else None, speculative=False)
     out = {}
     for b in args.batch_sizes:
         r = bench_specdecode(llm, reqs, b, args)
@@ -72,7 +72,9 @@ def compare(current: dict, baseline: dict, tol: float) -> list[str]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     add_common_args(ap)
-    ap.set_defaults(synthetic="16:128:64", output_len=64, runs=5)
+    # A regression gate compares the engine with ITSELF, so it wants a fixed, repeatable workload:
+    # fixed-length outputs on a synthetic prompt set are right here (never for speculative claims).
+    ap.set_defaults(synthetic="16:128:64", max_tokens=64, ignore_eos=True, allow_synthetic=True, runs=5)
     ap.add_argument("--batch-sizes", type=int, nargs="+", default=[1, 8])
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--num-blocks", type=int, default=None)

@@ -47,7 +47,11 @@ class EngineMetrics:
         self.ttft = Histogram("specdecode_time_to_first_token_seconds", "Time to first token")
         self.itl = Histogram(
             "specdecode_inter_token_latency_seconds",
-            "Time between token emissions (a speculative step emits several tokens at once)",
+            "Per-token inter-token latency (each emission's gap divided over the tokens it delivered)",
+        )
+        self.emission_gap = Histogram(
+            "specdecode_emission_gap_seconds",
+            "Time between emissions; a speculative emission carries several tokens (stall analysis)",
         )
         self.tpot = Histogram(
             "specdecode_time_per_output_token_seconds", "Per-request mean time per output token"
@@ -91,5 +95,5 @@ class EngineMetrics:
                     spec["measured_tokens_per_step"],
                 ),
             ]
-        parts += [h.render() for h in (self.ttft, self.itl, self.tpot, self.e2e)]
+        parts += [h.render() for h in (self.ttft, self.itl, self.emission_gap, self.tpot, self.e2e)]
         return "\n".join(parts) + "\n"

@@ -24,6 +24,8 @@ from .common import device_of, write_result
 
 def pair_counts(target, draft, prompt_ids, n, gamma, residual=True, seed=0, temperature=1.0, **kw):
     llm = LLM(target, draft, num_speculative_tokens=gamma, seed=seed, spec_residual=residual, **kw)
+    # exactly 3 tokens per sample in both arms: this tests the sampler, not speed, and both
+    # arms are forced identically, so ignore_eos cannot bias the comparison
     params = SamplingParams(temperature=temperature, max_tokens=3, ignore_eos=True)
     counts: collections.Counter = collections.Counter()
     chunk = 2000

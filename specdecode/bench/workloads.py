@@ -63,15 +63,19 @@ def load_requests(
     tokenizer=None,
     default_max_tokens: int = 256,
     limit: int | None = None,
-    fixed_output_len: int | None = None,
+    max_tokens_cap: int | None = None,
 ) -> list[Request]:
+    """``max_tokens`` per request = the row's value (or default), capped at ``max_tokens_cap``.
+    It is only a cap: benchmarks stop at EOS unless they explicitly ask for ignore_eos."""
     rows = read_jsonl(path)[:limit]
     reqs = []
     for r in rows:
         ids = encode_row(r, tokenizer) if tokenizer is not None or "prompt_ids" in r else None
         if ids is None:
             raise ValueError("a tokenizer is needed for text prompts")
-        mt = fixed_output_len or r.get("max_tokens", default_max_tokens)
+        mt = r.get("max_tokens", default_max_tokens)
+        if max_tokens_cap is not None:
+            mt = min(mt, max_tokens_cap)
         reqs.append(Request(ids, mt, r.get("category", "chat"), {k: v for k, v in r.items() if k == "id"}))
     return reqs
 

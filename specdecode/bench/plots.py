@@ -6,7 +6,7 @@ Makes whichever plots the available results support:
   throughput_vs_batch.png   offline.json: our engine vs HF (vs vLLM if present)
   spec_speedup_vs_batch.png spec_sweep.json: speed-up vs batch size per gamma (crossover at 1.0)
   spec_tokens_per_pass.png  spec_sweep.json: measured vs predicted tokens per target pass
-  online_latency.png        online_*.json: TTFT / ITL p50 vs request rate per server
+  online_latency.png        online_*.json: TTFT / TPOT p50 vs request rate per server
 """
 
 from __future__ import annotations
@@ -25,8 +25,14 @@ def latest(results: str, prefix: str) -> dict | None:
         return json.load(f)
 
 
-def _subtitle(env: dict) -> str:
-    return f"{env.get('gpu') or 'CPU'} | torch {env.get('torch')} | CUDA {env.get('cuda')}"
+def _subtitle(res: dict) -> str:
+    env = res["env"]
+    warn = (
+        "  |  SYNTHETIC PROMPTS (not valid for speculative claims)"
+        if res.get("workload") == "synthetic"
+        else ""
+    )
+    return f"{env.get('gpu') or 'CPU'} | torch {env.get('torch')} | CUDA {env.get('cuda')}{warn}"
 
 
 def plot_offline(res: dict, out: str, plt) -> str:
@@ -40,7 +46,7 @@ def plot_offline(res: dict, out: str, plt) -> str:
     ax.set_xticks(bs, [str(b) for b in bs])
     ax.legend()
     ax.grid(alpha=0.3)
-    fig.suptitle(_subtitle(res["env"]), fontsize=8)
+    fig.suptitle(_subtitle(res), fontsize=8)
     path = os.path.join(out, "throughput_vs_batch.png")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
@@ -63,7 +69,7 @@ def plot_spec(res: dict, out: str, plt) -> list[str]:
     ax.set_xticks(bs, [str(b) for b in bs])
     ax.legend()
     ax.grid(alpha=0.3)
-    fig.suptitle(_subtitle(res["env"]), fontsize=8)
+    fig.suptitle(_subtitle(res), fontsize=8)
     fig.tight_layout()
     paths.append(os.path.join(out, "spec_speedup_vs_batch.png"))
     fig.savefig(paths[-1], dpi=150)
@@ -108,14 +114,14 @@ def plot_online(results: str, out: str, plt) -> str | None:
         )
         axes[1].plot(
             rates,
-            [d["by_rate"][str(r)]["itl_s"].get("p50", float("nan")) * 1e3 for r in rates],
+            [d["by_rate"][str(r)]["tpot_s"].get("p50", float("nan")) * 1e3 for r in rates],
             marker="o",
             label=label,
         )
     axes[0].set(
         xlabel="request rate (req/s)", ylabel="TTFT p50 (ms)", yscale="log", title="Time to first token"
     )
-    axes[1].set(xlabel="request rate (req/s)", ylabel="ITL p50 (ms)", title="Inter-token latency")
+    axes[1].set(xlabel="request rate (req/s)", ylabel="TPOT p50 (ms)", title="Time per output token")
     for a in axes:
         a.legend()
         a.grid(alpha=0.3)

@@ -25,21 +25,26 @@ def _sync():
         torch.cuda.synchronize()
 
 
-def run(llm: LLM, reqs, temperature: float, batch: int) -> tuple[float, int]:
+def run(llm: LLM, reqs, temperature: float, batch: int, ignore_eos: bool = False) -> tuple[float, int]:
     """Returns (seconds, generated tokens) for the requests at max batch size ``batch``."""
     llm.scheduler.max_num_seqs = batch
     _sync()
     t = time.perf_counter()
     outs = llm.generate(
         [r.prompt_ids for r in reqs],
-        [SamplingParams(temperature=temperature, max_tokens=r.max_tokens, ignore_eos=True) for r in reqs],
+        [
+            SamplingParams(temperature=temperature, max_tokens=r.max_tokens, ignore_eos=ignore_eos)
+            for r in reqs
+        ],
         decode=False,
     )
     _sync()
     return time.perf_counter() - t, sum(len(o.token_ids) for o in outs)
 
 
-def acceptance_by_category(target, draft, reqs, gamma, temperature, **kw) -> dict:
+def acceptance_by_category(target, draft, reqs, gamma, temperature, ignore_eos=False, **kw) -> dict:
+    """alpha per category. Natural stopping: forcing tokens past EOS makes the target repeat
+    itself, which the draft predicts easily, so acceptance would be overstated."""
     cats = sorted({r.category for r in reqs})
     out = {}
     for c in cats + ["all"]:
@@ -47,7 +52,10 @@ def acceptance_by_category(target, draft, reqs, gamma, temperature, **kw) -> dic
         llm = LLM(target, draft, num_speculative_tokens=gamma, **kw)
         llm.generate(
             [r.prompt_ids for r in sub],
-            SamplingParams(temperature=temperature, max_tokens=sub[0].max_tokens, ignore_eos=True),
+            [
+                SamplingParams(temperature=temperature, max_tokens=r.max_tokens, ignore_eos=ignore_eos)
+                for r in sub
+            ],
             decode=False,
         )
         out[c] = {"n": len(sub), **llm.spec.stats()}
@@ -60,7 +68,15 @@ def main():
     ap.add_argument("--drafts", nargs="+", required=True)
     ap.add_argument("--prompts", required=True)
     ap.add_argument("--limit", type=int, default=200)
-    ap.add_argument("--output-len", type=int, default=128)
+    ap.add_argument(
+        "--max-tokens",
+        "--output-len",
+        dest="max_tokens",
+        type=int,
+        default=256,
+        help="cap per request; generation stops naturally at EOS",
+    )
+    ap.add_argument("--ignore-eos", action="store_true", help="force fixed lengths (overstates alpha)")
     ap.add_argument("--gamma", type=int, default=4)
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--batches", type=int, nargs="+", default=[1, 32])
@@ -74,21 +90,23 @@ def main():
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(args.target)
-    reqs = load_requests(args.prompts, tok, limit=args.limit, fixed_output_len=args.output_len)
+    reqs = load_requests(args.prompts, tok, limit=args.limit, max_tokens_cap=args.max_tokens)
 
     # baseline (no speculation) speed per batch size
     base = {}
     for b in args.batches:
         sub = reqs[: max(b, args.speed_requests)]
         llm = LLM(target, dtype=dt)
-        run(llm, sub[:b], args.temperature, b)  # warm-up
-        secs, toks = run(llm, sub, args.temperature, b)
+        run(llm, sub[:b], args.temperature, b, args.ignore_eos)  # warm-up
+        secs, toks = run(llm, sub, args.temperature, b, args.ignore_eos)
         base[b] = toks / secs
 
     rows = []
     for dpath in args.drafts:
         draft = load_model(dpath, dt, target.lm_head.weight.device)
-        acc = acceptance_by_category(target, draft, reqs, args.gamma, args.temperature, dtype=dt)
+        acc = acceptance_by_category(
+            target, draft, reqs, args.gamma, args.temperature, args.ignore_eos, dtype=dt
+        )
         row = {
             "draft": dpath,
             "alpha": acc["all"]["alpha"],
@@ -99,8 +117,8 @@ def main():
         for b in args.batches:
             sub = reqs[: max(b, args.speed_requests)]
             llm = LLM(target, draft, num_speculative_tokens=args.gamma, dtype=dt)
-            run(llm, sub[:b], args.temperature, b)
-            secs, toks = run(llm, sub, args.temperature, b)
+            run(llm, sub[:b], args.temperature, b, args.ignore_eos)
+            secs, toks = run(llm, sub, args.temperature, b, args.ignore_eos)
             row[f"speedup_batch{b}"] = (toks / secs) / base[b]
         print(json.dumps(row, indent=1))
         rows.append(row)

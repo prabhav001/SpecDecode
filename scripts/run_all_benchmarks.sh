@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The full GPU benchmark pass, in order. Every command writes JSON into bench_results/.
 #   TARGET=models/Qwen3-1.7B DRAFT=models/Qwen3-0.6B bash scripts/run_all_benchmarks.sh
+# Until Phase 1 of docs/PLAN.md passes its roofline gate, treat the speculation numbers from this
+# script as pre-optimisation baselines, not results (see docs/REVIEW.md, problem 1).
 set -euo pipefail
 TARGET="${TARGET:-models/Qwen3-1.7B}"
 DRAFT="${DRAFT:-models/Qwen3-0.6B}"

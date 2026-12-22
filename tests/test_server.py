@@ -132,6 +132,7 @@ def test_models_metrics_health(server):
         "specdecode_kv_blocks_used",
         "specdecode_prefix_cache_hit_rate",
         "specdecode_time_to_first_token_seconds_bucket",
+        "specdecode_emission_gap_seconds_count",
         "specdecode_inter_token_latency_seconds_count",
     ]:
         assert key in text

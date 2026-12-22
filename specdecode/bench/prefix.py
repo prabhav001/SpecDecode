@@ -14,6 +14,7 @@ from .workloads import synthetic_requests
 
 
 def run(llm: LLM, reqs, sequential: bool) -> list[float]:
+    # TTFT only: 4 forced tokens; acceptance and output length play no role here
     params = SamplingParams(temperature=0, max_tokens=4, ignore_eos=True)
     ttft = []
     if sequential:  # one at a time: isolates prefill cost

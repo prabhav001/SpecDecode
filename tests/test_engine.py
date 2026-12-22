@@ -126,3 +126,11 @@ def test_logprobs_for_distillation(our_model, prompts):
     # the sampled token was drawn from this distribution; top-20 of a 320 vocab must be sorted
     lp = torch.tensor(s.topk_logprobs[0])
     assert torch.all(lp[:-1] >= lp[1:]) and lp.exp().sum() <= 1.0 + 1e-5
+
+
+def test_emissions_and_per_token_itl():
+    from specdecode.engine.llm import emissions, per_token_itl
+
+    t = [0.0, 1.0, 1.0, 1.0, 2.0]  # first token, then 3 tokens at once, then 1
+    assert emissions(t) == [(0.0, 1), (1.0, 3), (2.0, 1)]
+    assert per_token_itl(t) == pytest.approx([1 / 3, 1 / 3, 1 / 3, 1.0])

@@ -40,6 +40,7 @@ def test_spec_sweep_and_plots(tiny_dir, tiny_draft_dir, tmp_path):
 
     spec_sweep.main(
         [
+            "--allow-synthetic",  # smoke test on random tiny models; real runs must use --prompts
             "--model",
             tiny_dir,
             "--draft",
@@ -176,6 +177,7 @@ def test_online_benchmark_against_our_server(tiny_dir, tmp_path):
     try:
         online.main(
             [
+                "--allow-synthetic",
                 "--base-url",
                 base,
                 "--label",
@@ -201,6 +203,8 @@ def test_online_benchmark_against_our_server(tiny_dir, tmp_path):
     d = json.load(open(tmp_path / "online_tiny.json"))
     a = d["by_rate"]["20.0"]
     assert a["completed"] == 10 and a["errors"] == 0 and a["ttft_s"]["p50"] > 0
+    assert a["tpot_s"]["n"] == 10 and a["tokens_estimated"] == 0  # our server reports usage
+    assert d["workload"] == "synthetic"
 
 
 @pytest.mark.parametrize("name", ["env"])
@@ -211,3 +215,85 @@ def test_env_records_versions(name):
     assert env["torch"] and "commit" in env["git"]
     assert gpu_peak_bandwidth_gbs("NVIDIA GeForce RTX 4060 Laptop GPU") == 256
     assert gpu_peak_bandwidth_gbs("NVIDIA GeForce RTX 4090") == 1008
+
+
+# ------------------------------------------------------------------ measurement-bug regressions
+def test_speculative_benchmark_refuses_synthetic_prompts(tiny_dir, tiny_draft_dir, tmp_path):
+    from specdecode.bench import offline, spec_sweep
+    from specdecode.bench.common import SyntheticWorkloadError
+
+    args = ["--model", tiny_dir, "--draft", tiny_draft_dir, *COMMON, "--out", str(tmp_path / "x.json")]
+    with pytest.raises(SyntheticWorkloadError, match="random-token"):
+        offline.main([*args, "--engines", "specdecode", "--batch-sizes", "1"])
+    with pytest.raises(SyntheticWorkloadError):
+        spec_sweep.main([*args, "--gammas", "2", "--batch-sizes", "1"])
+
+
+def test_online_refuses_synthetic_without_flag():
+    from specdecode.bench import online
+
+    with pytest.raises(SystemExit, match="real prompts"):
+        online.main(["--base-url", "http://127.0.0.1:1"])
+
+
+def test_hf_token_count_stops_at_eos_and_cap():
+    from specdecode.bench.offline import count_generated
+
+    rows = [[5, 6, 2, 0, 0], [5, 6, 7, 8, 9], [2, 0, 0, 0, 0]]
+    assert count_generated(rows, {2}, [5, 5, 5]) == 3 + 5 + 1  # EOS counted, padding after it not
+    assert count_generated(rows, {2}, [2, 4, 5]) == 2 + 4 + 1  # per-request caps respected
+    assert count_generated(rows, set(), [5, 5, 5]) == 15  # ignore_eos
+
+
+def test_offline_stops_naturally_unless_ignore_eos(our_model, prompts, hf_greedy):
+    """Default: stop at EOS (no post-EOS repetition inflating acceptance); --ignore-eos forces length."""
+    import argparse
+
+    from specdecode.bench.offline import bench_specdecode
+    from specdecode.bench.workloads import Request
+    from specdecode.engine import LLM
+
+    eos = hf_greedy[0][3]  # a token the model really emits early for prompt 0
+    reqs = [Request(prompts[0], 64)]
+    base = dict(temperature=0.0, warmup=0, runs=1)
+    for ignore, expect in [(False, hf_greedy[0].index(eos) + 1), (True, 64)]:
+        llm = LLM(our_model, dtype="fp32", device="cpu", num_blocks=256)
+        llm.eos_ids = {eos}
+        r = bench_specdecode(llm, reqs, 1, argparse.Namespace(ignore_eos=ignore, **base))
+        assert r["runs"][0]["tokens"] == expect
+
+
+def test_online_tpot_uses_reported_token_count():
+    """A speculative server streams several tokens per chunk: chunk gaps are not per-token latency."""
+    from specdecode.bench.online import request_record
+
+    # 3 chunks 10 ms apart carrying 9 tokens in total (e.g. 1 + 4 + 4)
+    rec = request_record(0.0, 0.03, [0.01, 0.02, 0.03], n_tokens=9)
+    assert rec["tpot"] == pytest.approx(0.02 / 8)
+    assert rec["emission_gaps"] == pytest.approx([0.01, 0.01])
+    est = request_record(0.0, 0.03, [0.01, 0.02, 0.03], n_tokens=None)
+    assert est["tokens_estimated"] and est["output_tokens"] == 3
+
+
+def test_result_json_records_workload(tiny_dir, tmp_path):
+    from specdecode.bench import offline
+
+    out = str(tmp_path / "o.json")
+    offline.main(
+        [
+            "--model",
+            tiny_dir,
+            *COMMON,
+            "--synthetic",
+            "2:8:4",
+            "--max-tokens",
+            "4",
+            "--engines",
+            "specdecode",
+            "--batch-sizes",
+            "1",
+            "--out",
+            out,
+        ]
+    )
+    assert json.load(open(out))["workload"] == "synthetic"

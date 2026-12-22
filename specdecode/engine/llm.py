@@ -292,15 +292,43 @@ class LLM:
         return d
 
 
+def emissions(token_times: list[float]) -> list[tuple[float, int]]:
+    """Group per-token timestamps into emissions: (time, tokens delivered at that time).
+
+    A plain decode step emits one token; a speculative step emits up to gamma + 1 at once.
+    """
+    out: list[tuple[float, int]] = []
+    for t in token_times:
+        if out and out[-1][0] == t:
+            out[-1] = (t, out[-1][1] + 1)
+        else:
+            out.append((t, 1))
+    return out
+
+
+def per_token_itl(token_times: list[float]) -> list[float]:
+    """Inter-token latency per token: each emission's gap is spread evenly over the tokens it
+    delivered. (Raw gaps between emissions overstate speculative ITL by up to gamma + 1 times,
+    because one gap delivers several tokens.)"""
+    em = emissions(token_times)
+    itl: list[float] = []
+    for (t0, _), (t1, k) in zip(em, em[1:]):
+        itl.extend([(t1 - t0) / k] * k)
+    return itl
+
+
 def request_metrics(s: Sequence) -> dict:
     t = s.token_times
-    itl = [b - a for a, b in zip(t, t[1:]) if b > a]  # speculative steps emit several tokens at once
+    em = emissions(t)
     return {
         "prompt_tokens": s.prompt_len,
         "output_tokens": s.num_output_tokens,
         "ttft": (s.first_token_time - s.arrival_time) if s.first_token_time else None,
         "e2e": (t[-1] - s.arrival_time) if t else None,
+        # time per output token after the first (vLLM's TPOT definition)
         "tpot": ((t[-1] - t[0]) / (len(t) - 1)) if len(t) > 1 else None,
-        "itl": itl,
+        "itl": per_token_itl(t),
+        "emission_gaps": [b[0] - a[0] for a, b in zip(em, em[1:])],  # stalls; NOT a per-token latency
+        "tokens_per_emission": (len(t) / len(em)) if em else None,
         "preemptions": s.num_preemptions,
     }

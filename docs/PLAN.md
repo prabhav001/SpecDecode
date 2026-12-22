@@ -1,201 +1,189 @@
-# SpecDecode: the complete plan and where it stands
+# SpecDecode: the plan (revised after the critical review)
 
-Source: the *SpecDecode Build Guide*. This file turns the guide into a checklist, records
-what is already built and tested, and says which of your machines does which part.
+The original plan followed the *SpecDecode Build Guide* step by step. [`REVIEW.md`](REVIEW.md) found that,
+as written, it would produce a crossover number that mostly measures our engine's overhead, using a
+draft/target pair that favours a negative result, on a question already answered at H100 scale. This
+version keeps everything already built and reorders the work so the result is credible and new.
 
-**The question the project answers:** at what batch size does speculative decoding stop paying off,
-on one GPU, with a draft you trained yourself?
+## The question, sharpened
 
-Legend: ✅ built and tested (CPU, tiny random-weight Qwen3 models vs Hugging Face) ·
-🟡 code written, needs a GPU run with real weights to produce the number · ⬜ not started (stretch)
+> **Can we predict, from a roofline model, the batch size and context length at which speculative
+> decoding stops paying off on a given GPU, and does a cheap trained draft plus an adaptive controller
+> move that boundary?**
+
+What this adds to existing work (SpecDecode-Bench, TurboSpec, SPEED-Bench): a *predictive* model checked
+on consumer GPUs (where the boundary falls much earlier than on an H100), our own engine with vLLM as the
+control, context length as a second axis, and a draft trained for low cost rather than only high acceptance.
+
+Legend: ✅ done and tested on CPU · 🟡 code written, needs a GPU run · ⬜ to do
 
 ---
 
-## 1. Status against the guide
+## What already exists
 
-### Step 1: the engine core
-
-| Item | Status | Where |
-|---|---|---|
-| Qwen3 transformer (RoPE, RMSNorm, GQA, q/k-norm, SwiGLU, tied/untied head) | ✅ logits match HF exactly in fp32, < 1e-2 in bf16 | `engine/model.py` |
-| safetensors loader (sharded, straight to device/dtype, no HF modelling code) | ✅ | `engine/loader.py` |
-| No-cache reference loop + contiguous KV cache | ✅ 50 prompts × 64 greedy tokens identical to `generate` | `engine/reference.py`, `engine/attention.py` |
-| Continuous batching (waiting/running/finished; admit + retire every step) | ✅ token-exact, random arrival times included | `engine/scheduler.py`, `engine/llm.py` |
-| Paged KV (block allocator, block tables, PyTorch gather + SDPA) | ✅ exact at block sizes 1/4/16, no leaked blocks | `engine/kv_cache.py`, `engine/runner.py` |
-| Prefix caching (chain hash, ref counts, LRU eviction, collision check) | ✅ unit tests + exact with hits | `engine/kv_cache.py` |
-| Preemption (newest first, recompute, logged) | ✅ exact under a tiny pool | `engine/scheduler.py` |
-| Token-exact on the **real** model, single/batched/paged | 🟡 `pytest -m gpu` (`tests/test_gpu_real.py`) | |
-| Throughput at batch 1/8/32 vs HF | 🟡 `bench/offline.py` | |
-| Prefix-cache hit rate + TTFT gain (1,000-token shared prefix) | 🟡 `bench/prefix.py` | |
-| Chunked prefill (mix prefill and decode in one pass) | ⬜ stretch | |
-
-### Step 2: speculative decoding
-
-| Item | Status | Where |
-|---|---|---|
-| Greedy verification, token-exact | ✅ γ = 1, 2, 4, 7 with a random draft (rejections everywhere) | `engine/speculative.py` |
-| Cache rollback for draft and target (shared block manager, per-sequence lengths) | ✅ forced rejection at every position, preemption + prefix cache under speculation | |
-| Rejection sampling (batched, per-sequence accept lengths, top-p/temperature applied to both) | ✅ | |
-| Distribution test: 20,000 vs 20,000, chi-square homogeneity | ✅ p > 0.01 (γ = 1, 3); broken version (no residual) p < 1e-6 | `tests/test_speculative.py` |
-| Same test on real models, recorded for the README | 🟡 `bench/distribution.py` | |
-| Measured vs predicted tokens per pass, (1 − α^(γ+1)) / (1 − α) | ✅ logic (within 10% on toys); 🟡 real numbers for γ = 2, 4, 6, 8 | `bench/spec_sweep.py` |
-| Speed-up vs batch size and the crossover | 🟡 `bench/spec_sweep.py` + `bench/plots.py` | |
-
-### Step 3: train the draft (Route A: distillation)
-
-| Item | Status | Where |
-|---|---|---|
-| Data generation **with our own engine**, top-20 ids + log-probs per position, disjoint from benchmark prompts | ✅ | `draft_training/generate_data.py`, `bench/workloads.py` |
-| Forward-KL on target top-k + small CE; LoRA or full FT; chunked LM-head loss; grad checkpointing | ✅ | `draft_training/{loss,lora,train}.py` |
-| End-to-end: distil → α rises on held-out prompts | ✅ on toys α 0.34 → 0.43 (full FT) | `tests/test_draft_training.py` |
-| Real run: 20k–50k prompts, Qwen3-1.7B target, 0.6B draft | 🟡 a few GPU-hours (estimate) | |
-| Drafts table (α, tokens/pass at γ = 4, speed-up at batch 1 and 32), α per category | 🟡 `draft_training/eval_acceptance.py` | |
-| Route B: Medusa heads + tree attention | ⬜ only if Route A finishes early | |
-
-### Step 4: Triton kernel and quantization
-
-| Item | Status | Where |
-|---|---|---|
-| Fused residual-add + RMSNorm Triton kernel (rounding identical to the reference) | ✅ correct in Triton's interpreter (fp32/fp16, residual bit-exact); 🟡 bf16 + speed on GPU | `kernels/rmsnorm.py` |
-| Kernel vs eager vs `torch.compile`, bandwidth as % of peak | 🟡 `kernels/bench_rmsnorm.py` | |
-| INT8 per-channel and INT4 group-128 (packed) weight-only, dequant-on-the-fly linear | ✅ | `quant/quantize.py` |
-| Perplexity (WikiText-2) + decode tok/s at batch 1 and 32 for BF16/INT8/INT4 | 🟡 `quant/eval.py` | |
-| Paged-attention decode kernel replacing the gather | ⬜ the "more impressive second kernel"; it is also the main speed lever (see §5) | |
-| Fused dequant-matmul (INT4) kernel, or torchao comparison labelled as such | ⬜ | |
-
-### Step 5: API, benchmark harness, performance CI
-
-| Item | Status | Where |
-|---|---|---|
-| OpenAI-compatible server: chat + completions, SSE streaming, `/v1/models`, `/metrics`, `/health`; engine loop in one background thread, an `asyncio.Queue` per request | ✅ the `openai` client streams from it (plain + speculative) | `server/` |
-| Offline harness, online Poisson harness (1/2/4/8 req/s, TTFT/ITL p50/p95, goodput), naive HF server baseline | ✅ smoke-tested; 🟡 real curves | `bench/` |
-| One JSON per run: config, hardware, versions, git commit, raw timings; plots only from JSON | ✅ | `bench/common.py`, `bench/plots.py` |
-| CPU CI on every push (tests + lint) | ✅ | `.github/workflows/ci.yml` |
-| GPU regression check vs `baseline.json`, fails at > 5%; deliberately slowed build fails | ✅ logic + test (`SPECDECODE_INJECT_SLEEP_MS`); 🟡 baseline on your GPU | `bench/check.py` |
-| vLLM as an upper reference | 🟡 optional, Linux only | |
-
-### Step 6: write-up
-
-| Item | Status |
+| Area | Status |
 |---|---|
-| README skeleton with correctness section, design notes, result tables waiting for numbers | ✅ |
-| Headline plots, filled tables, "where it is slower than vLLM and why", demo GIF | 🟡 after the GPU runs |
-| Resume bullets + interview questions | ✅ templates in `docs/INTERVIEW.md` (fill in numbers) |
+| Qwen3 model, safetensors loader, contiguous + paged KV, continuous batching, prefix caching, preemption | ✅ token-exact vs Hugging Face in every mode (tiny random models, fp32) |
+| Speculative decoding (draft model, chain, fixed γ): greedy + rejection sampling, cache rollback | ✅ exact under forced rejections, preemption and prefix hits |
+| Distribution test (20k vs 20k chi-square) and its deliberately broken run | ✅ p > 0.01 correct; p < 1e-6 broken |
+| Draft distillation pipeline (engine-generated top-20 soft labels, LoRA/full fine-tune) | ✅ α 0.34 → 0.43 on toys |
+| Fused add+RMSNorm Triton kernel; INT8/INT4 weight-only quantization | ✅ correctness (interpreter); 🟡 GPU speed |
+| OpenAI-compatible streaming server, Prometheus metrics | ✅ |
+| Benchmarks: offline, online (Poisson), speculation sweep, prefix, distribution, regression gate, plots | ✅ smoke-tested; 🟡 real numbers |
+| CPU CI (91 tests + lint) | ✅ |
 
-**In one line:** all the code for Steps 1–5 is written, and every part that can be tested
-without a GPU is tested (83 CPU tests). What's left is running it on a GPU, writing two
-kernels, and the write-up.
+## Phase 0: measurement fixes ✅ done
+
+All three biases from the review are fixed and covered by tests:
+
+- **Natural stopping by default.** `--max-tokens` is only a cap; `--ignore-eos` is an explicit opt-in. The HF
+  baseline counts tokens up to EOS. Engines are compared by token throughput.
+- **Real prompts for speculation.** Speculative benchmarks refuse random-token prompts unless
+  `--allow-synthetic` is passed. Every result JSON records `workload`, and plots mark synthetic data.
+- **Per-token latency.** ITL divides each emission's gap among the tokens it delivered; raw gaps are
+  reported as `emission_gaps`. Online TPOT uses the server-reported token count (`include_usage`), and
+  goodput is based on TTFT + TPOT.
 
 ---
 
-## 2. Which machine does what
+## Phase 1: make the engine credible ⬜ (the most important phase)
 
-| Machine | Use it for |
+No speculation results are published until this phase's exit criterion holds.
+
+1. **Profile first.** Run `torch.profiler` / `nsys` on one decode step and one speculative step at batch 1
+   and 32. Record host time, kernel time and the number of launches.
+2. **Check the SDPA backend** for padded prefill with mask + GQA on CUDA. If it falls back to the math
+   kernel, switch prefill to per-sequence or variable-length attention (FlashAttention varlen or
+   FlashInfer) before anything else; it's an out-of-memory risk on 8 GB.
+3. **CUDA graphs** for target decode, draft decode and the verify pass, captured at fixed batch sizes
+   (1, 2, 4, 8, 16, 32, …), with persistent input buffers.
+4. **Metadata on the GPU, built incrementally.** Keep block tables and slot mappings in GPU tensors updated
+   in place; no per-token Python loops. Remove the per-pass `.tolist()` syncs (draft tokens stay on the
+   GPU between draft passes).
+5. **A paged decode-attention kernel** (Triton) that reads blocks in place, replacing the gather. Keep the
+   gather as the test reference. FlashInfer as an optional backend gives a production-quality comparison.
+6. **Scheduler:** chunked prefill (needed before any online benchmark), and a free-block watermark plus
+   re-admission hysteresis so preempted requests don't churn.
+
+**Exit criterion (roofline gate):** batch-1 decode for the target reaches ≥ 65% of the weight-read
+floor (achieved bandwidth = weight bytes ÷ step time), host overhead is < 10% of a decode step at
+batch 32, and the existing token-exactness tests still pass. Every benchmark JSON reports achieved
+bandwidth and the time breakdown.
+
+## Phase 2: control experiment and prediction ⬜
+
+1. **Measure the GPU, don't assume it:** memory bandwidth (large copy) and matmul throughput
+   (a bf16 GEMM sweep), giving the balance point in FLOP/byte. Laptop clocks depend on the power limit,
+   so measure on the machine itself.
+2. **Measure c** (draft pass time ÷ target pass time) at each batch size, after Phase 1.
+3. **Write down the predicted crossover before measuring:** use the speed-up formula with a step-time
+   model t(batch, tokens per sequence, context), from roofline (weights + KV bytes vs FLOPs), and commit
+   the prediction.
+4. **Run vLLM** with the same target, draft and prompts on the same GPU. Its crossover is the control.
+   If ours and vLLM's disagree, explain why before going on.
+
+**Exit:** predicted vs measured crossover, for our engine and for vLLM, on one GPU.
+
+## Phase 3: drafters ⬜
+
+| Drafter | Why | Notes |
+|---|---|---|
+| Draft model (Qwen3-0.6B), off-the-shelf | baseline; done | expected c ≈ 0.35–0.6, so likely ≤ 1× on a 1.7B target |
+| **n-gram / prompt lookup** | c ≈ 0, no extra GPU memory; strong on code editing and repetitive text | proposals are deterministic (one-hot q); the existing rejection sampler handles it |
+| **Trained cheap draft**: an EAGLE-style single-layer chain head on the target's hidden states, *or* a shallow draft (first few layers of 0.6B + head) | attacks c directly; chain EAGLE needs no tree attention | train with an acceptance-aligned loss (TVD, or a TVD/KL mix; DistillSpec); train at the temperature you benchmark; consider a reduced draft vocabulary |
+| Distilled 0.6B (existing pipeline) | shows what distillation alone buys | keep, but it's no longer the headline |
+
+For every drafter report α, c, predicted and measured speed-up, acceptance **per token position and per
+request**, and α per category (code, chat, maths).
+
+## Phase 4: the benchmark grid ⬜
+
+- **Axes:** batch size {1, 2, 4, 8, 16, 32, 64} × context length {short ~512, ~2k, ~8k where it fits} ×
+  workload {ShareGPT chat, InstructCoder code-editing, GSM8K maths, CNN/DM summarisation} × γ {1, 2, 4, 6}.
+  Optionally SPEED-Bench's qualitative split for category diversity.
+- **Equal-memory comparison:** report speed-up at the *same KV budget*, not only the same batch, since the
+  draft's KV halves capacity on 8 GB. Report preemptions.
+- **Time breakdown per step** (draft / verify / sampling / host overhead) and achieved bandwidth in every result.
+- **Variance protocol (laptop):** interleave configurations within a session; ≥ 5 runs; record clocks,
+  power and temperature (already in the JSON) and discard throttled runs by a rule decided in advance;
+  report p50/p95.
+
+## Phase 5: adaptive controller ⬜
+
+- **Oracle upper bound** from logs: run with a large γ, record the accepted length at each step, and
+  simulate "propose exactly what will be accepted" (as SpecDecode-Bench does).
+- **Controller:** choose γ per step from batch size and recent acceptance (including γ = 0 above the
+  crossover); optionally pick between n-gram and the draft per request.
+- **Exit:** controller vs best fixed γ vs oracle across the grid; it must never be slower than plain
+  decoding by more than noise.
+
+## Phase 6: write-up ⬜
+
+README built around the prediction: predicted vs measured crossover surfaces (ours and vLLM), the drafter
+table with c and α, the controller result, the correctness section (already strong), and an honest gap
+analysis against vLLM. Cite SpecDecode-Bench, SPEED-Bench, TurboSpec and MagicDec.
+
+---
+
+## Deprioritised (kept, but not on the critical path)
+
+- **INT8/INT4 weight-only quantization:** dequantising in PyTorch only gives perplexity numbers. Revisit only
+  if re-aimed: an FP8/INT4 target to fit Qwen3-4B in 8 GB (needs a fused matmul kernel), or a quantised
+  target as its own draft.
+- **Fused RMSNorm kernel:** done; benchmark it, but expect a small end-to-end effect.
+- **Medusa / tree verification:** SpecDecode-Bench found trees help only at batch 1 and fall below 1× by
+  batch 64.
+- **Self-hosted GPU CI:** run `python -m specdecode.bench.check` by hand before performance changes.
+
+---
+
+## Machines
+
+| Machine | Use |
 |---|---|
-| **Laptop without GPU** | Engine/scheduler/server work and the whole CPU test suite (`pytest`, ~1 min), reading results, the write-up. Everything runs on CPU with tiny random models; no downloads needed. |
-| **RTX 4060 Laptop (8 GB)** | Development GPU *and*, if no desktop card turns up, the benchmark GPU. Target **Qwen3-1.7B** + draft **Qwen3-0.6B** in bf16 fit with ~2–3 GB left for KV. Draft training with LoRA. |
-| **RTX 4090 (24 GB) / 5090 (32 GB)**, if you get one | Final benchmarks with a **Qwen3-4B** target. Re-run the whole `scripts/run_all_benchmarks.sh` there and name that GPU everywhere. |
+| **Laptop without GPU** | Phase 1 scheduler work (chunked prefill, watermark), metadata refactor, CPU tests, n-gram drafter, controller simulation on logged data, write-up |
+| **RTX 4060 Laptop (8 GB)** | Profiling, CUDA graphs, kernels, vLLM control, all measurements if nothing bigger arrives. Target Qwen3-1.7B (or a quantised 4B once Phase 1 has fast matmuls) |
+| **RTX 4090 (24 GB) / 5090 (32 GB)**, if available | Second GPU for the prediction (a different balance point is a real test of the model) and the Qwen3-4B target. A second GPU *strengthens* the result, so mixing GPUs is fine as long as each table names its GPU |
 
-Rules from the guide that matter here:
+Memory (bf16, from the model configs; check `config.json`): Qwen3-0.6B ~1.2 GB weights, 112 KiB KV per
+token; Qwen3-1.7B ~3.4 GB, 112 KiB; Qwen3-4B ~8 GB, 144 KiB (36 layers). Target + draft on 8 GB leaves
+~2 GB of KV: about 9k tokens in total.
 
-* **Final numbers come from one GPU type, named everywhere.** Don't mix 4060 and 4090 numbers in one
-  table. If you get the 4090/5090 late, the 4060 results are still a complete project (a different
-  crossover point, which is itself interesting: a laptop GPU is memory-bound sooner).
-* Laptop GPUs throttle. Benchmark plugged in, in the "performance" power mode, with nothing else on
-  the GPU; `collect_env()` records clocks/power/temperature into every JSON so you can spot throttled runs.
+Software: use **WSL2 (Ubuntu)** on Windows (Triton, vLLM and FlashInfer are Linux-only). RTX 50xx needs a
+CUDA 12.8+ PyTorch build (`CUDA=cu128 bash scripts/setup_env.sh`).
 
-### Memory math (bf16; from the model configs, check `config.json`)
-
-| | Weights | KV per token | Notes |
-|---|---|---|---|
-| Qwen3-0.6B (draft) | ~1.2 GB | 112 KiB (28 layers × 8 KV heads × 128 × 2 × 2 B) | |
-| Qwen3-1.7B (target, 8 GB GPU) | ~3.4 GB | 112 KiB | target + draft = 224 KiB/token → ~2 GB holds ~9k tokens: batch 32 × ~300 tokens |
-| Qwen3-4B (target, 24 GB GPU) | ~8 GB | 144 KiB (36 layers) | comfortable with the draft on a 4090/5090 |
-
-On the 4060 at batch 32 with speculation, the KV pool can run out and cause preemptions. That's a
-real result: report the preemption counter (it is in every JSON) rather than shrinking the benchmark
-until the problem goes away.
-
-### Software setup per machine
-
-* **Windows laptops → use WSL2 (Ubuntu)**. Triton and vLLM are Linux-only; the NVIDIA Windows driver
-  exposes the GPU to WSL2. Then `bash scripts/setup_env.sh`.
-* RTX 40xx: any CUDA 12.x PyTorch wheel. **RTX 50xx (Blackwell, sm_120): needs a CUDA 12.8+ wheel**
-  (`CUDA=cu128 bash scripts/setup_env.sh`) and a Triton recent enough for sm_120.
-* CPU-only laptop: `CUDA=cpu bash scripts/setup_env.sh`.
-
----
-
-## 3. GPU runbook (in order; each step's test stays green before the next)
+## Runbook (current)
 
 ```bash
-git clone https://github.com/prabhav001/SpecDecode && cd SpecDecode
-bash scripts/setup_env.sh && source .venv/bin/activate
-bash scripts/download_models.sh            # add "4B" on a 24 GB card
-pytest                                      # CPU suite, ~1 min
+bash scripts/setup_env.sh && source .venv/bin/activate && pytest
+bash scripts/download_models.sh
+SPECDECODE_TARGET=models/Qwen3-1.7B SPECDECODE_DRAFT=models/Qwen3-0.6B pytest -m gpu -v
+python -m specdecode.bench.workloads build --out data/bench_prompts.jsonl --n 200 --seed 0
 ```
 
-1. **Correctness on real weights.**
-   `SPECDECODE_TARGET=models/Qwen3-1.7B SPECDECODE_DRAFT=models/Qwen3-0.6B pytest -m gpu -v`
-   (fp32 strict token-exactness, bf16 exact-up-to-near-ties, Triton kernel in bf16, real distribution test).
-2. **Fix the prompt set** before seeing any numbers:
-   `python -m specdecode.bench.workloads build --out data/bench_prompts.jsonl --n 200 --seed 0`
-3. **Step 1 numbers:** `bench.offline` (batch 1/8/32 vs HF) and `bench.prefix`.
-4. **Step 2 numbers:** `bench.spec_sweep` (γ = 2, 4, 6, 8 × batch 1…64) and `bench.distribution`.
-5. **Step 3:** build disjoint distillation prompts from the *train* split
-   (`workloads build --dataset HuggingFaceH4/ultrachat_200k --split train_sft --n 20000 --seed 1 --exclude data/bench_prompts.jsonl --out data/distill_prompts.jsonl`),
-   then `draft_training.generate_data` → `draft_training.train` (LoRA on 8 GB) → `draft_training.eval_acceptance`.
-6. **Step 4:** `kernels.bench_rmsnorm`, `quant.eval`.
-7. **Step 5:** servers + `bench.online` (see `scripts/run_all_benchmarks.sh`), then
-   `bench.check --update-baseline` once, and `bench.check` before every performance PR.
-8. `bench.plots` → `docs/img/`, fill the README tables.
+`scripts/run_all_benchmarks.sh` runs today's benchmarks; treat its speculation numbers as **pre-Phase-1
+baselines**, not results. All speculative benchmarks need `--prompts`.
 
-`scripts/run_all_benchmarks.sh` runs steps 1–8 in one go.
+## Timeline (part-time, realistic)
 
----
+| Weeks | Phase |
+|---|---|
+| 1 | GPU setup; GPU tests; profiling; SDPA backend check (Phase 1.1–1.2) |
+| 2–3 | CUDA graphs, GPU-side metadata, sync removal, chunked prefill, watermark (Phase 1.3–1.6) |
+| 4 | Paged decode kernel; roofline gate; GPU measurement; c; written prediction; vLLM control (Phase 1.5, 2) |
+| 5–6 | n-gram drafter; trained cheap draft (Phase 3) |
+| 7 | Benchmark grid (Phase 4) |
+| 8 | Controller + oracle (Phase 5); write-up (Phase 6) |
 
-## 4. Suggested timeline (part-time, adjust freely)
+## Risks
 
-| Week | Work | Machine |
-|---|---|---|
-| 1 | Set up WSL2/CUDA on the 4060; GPU tests green; first offline + prefix numbers | 4060 |
-| 2 | Profile a decode step; Triton paged-attention decode kernel; speculation sweep | 4060 |
-| 3 | Distillation data (overnight) + LoRA training; drafts table | 4060 |
-| 4 | Kernel + quant numbers; online benchmark vs HF (and vLLM); perf baseline | 4060 |
-| 5 | If the 4090/5090 arrives: full re-run with the 4B target. Write-up, plots, demo GIF | 4090/5090 or 4060 |
+- **Phase 1 takes longer than planned.** Fallback: FlashInfer as the attention backend plus CUDA graphs
+  gets most of the way; our own kernel becomes the stretch goal.
+- **Speculation loses everywhere on the 4060 with the 0.6B draft.** That is a valid, explainable result
+  *if* Phase 1 passed; the n-gram and cheap-head drafters are the counterpoint.
+- **WSL2 / laptop variance** blurs 5% differences: use the variance protocol and don't claim differences
+  smaller than the run-to-run spread.
 
----
-
-## 5. Known gaps and the engineering still worth doing
-
-Ranked by how much they will change the headline numbers:
-
-1. **Attention read path.** The paged read gathers each sequence's K/V into a padded contiguous tensor
-   every layer (correct, slow). At batch 32 this can cost more memory traffic than reading the weights.
-   A Triton paged-attention *decode* kernel that reads blocks in place is the biggest single speed-up,
-   and it's the guide's "more impressive second kernel". Keep the gather as the reference in tests.
-2. **CPU overhead per step.** Python builds the metadata every step and there are no CUDA graphs. At
-   batch 1 on a small model, launch overhead dominates. CUDA graphs for decode (fixed batch-size buckets)
-   are the standard fix (nano-vllm does this).
-3. **Speculative step cost.** The draft runs γ sequential passes, each with its own metadata build. Same
-   two fixes apply.
-4. **INT4 speed.** Dequantizing in PyTorch saves memory but not time. A fused dequant-matmul kernel (or a
-   clearly labelled torchao comparison) is needed for a speed claim.
-5. Chunked prefill, Medusa heads: stretch.
-
-Expect vLLM to win clearly at large batch. The write-up should explain why (items 1–2 plus
-FlashAttention/FlashInfer kernels), not claim parity.
-
----
-
-## 6. Decisions still yours
-
-* **Final benchmark GPU:** 4060 Laptop now; switch only if the 4090/5090 is available for the *whole*
-  final pass.
-* **Target size:** 1.7B on 8 GB; 4B on 24 GB+. Keep 0.6B as the draft either way (same tokenizer).
-* **Benchmark temperature:** greedy (0) for throughput tables, 1.0 for the distribution test and
-  distillation. Pick once and record it (it's in every JSON).
-
-*Unverified facts carried over from the guide:* Qwen3 sizes and per-token KV math are from the model
-configs as remembered, and GPU peak bandwidths are vendor figures. Training times are estimates.
-Check them on your machine.
+*Unverified figures:* Qwen3 sizes and KV maths are from the model configs as remembered; GPU bandwidths are
+vendor figures; the 40–80 tokens-per-pass balance point for the 4060 is a rough estimate to be replaced
+by Phase 2.1 measurements.
