@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cpu-tests:
+    # GitHub-hosted runners have no GPU: unit tests, block-manager tests, tiny random-weight
+    # models through the token-exact and distribution tests, Triton kernels in interpreter mode, lint.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install (CPU torch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install triton
+          pip install -e ".[dev]"
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Tests
+        run: pytest -q
+
+  # On-demand GPU performance check. Needs a self-hosted runner with a GPU and the
+  # models downloaded (label it `gpu`); otherwise run `python -m specdecode.bench.check`
+  # by hand and paste its output into the pull request.
+  gpu-perf-check:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, gpu]
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -e ".[dev]"
+      - run: pytest -m gpu -q
+      - run: python -m specdecode.bench.check --model models/Qwen3-1.7B
