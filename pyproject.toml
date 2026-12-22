@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "openai"]
+dev = ["pytest", "ruff", "openai", "matplotlib"]  # matplotlib: tests render plots from result JSON
 bench = ["matplotlib", "datasets", "openai"]
 
 [tool.setuptools.packages.find]
