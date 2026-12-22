@@ -17,7 +17,9 @@ OpenAI-compatible streaming API. The question it is built to answer:
 <!-- Headline plots go here once bench_results/ has real runs:
 ![throughput](docs/img/throughput_vs_batch.png) ![speculation](docs/img/spec_speedup_vs_batch.png) -->
 
-**GPU:** _not yet benchmarked_ (planned: RTX 4060 Laptop 8 GB with Qwen3-1.7B + 0.6B; RTX 4090/5090 with Qwen3-4B if available)
+**GPU:** _not yet benchmarked_. Main GPU: RTX 4090 (24 GB), Qwen3-4B target + Qwen3-0.6B draft. Second GPU
+for checking the prediction: RTX 4060 Laptop (8 GB), Qwen3-1.7B. Picking the project up on a new machine:
+[`docs/HANDOFF.md`](docs/HANDOFF.md).
 
 ---
 

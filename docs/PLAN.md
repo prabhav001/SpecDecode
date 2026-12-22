@@ -142,8 +142,8 @@ analysis against vLLM. Cite SpecDecode-Bench, SPEED-Bench, TurboSpec and MagicDe
 | Machine | Use |
 |---|---|
 | **Laptop without GPU** | Phase 1 scheduler work (chunked prefill, watermark), metadata refactor, CPU tests, n-gram drafter, controller simulation on logged data, write-up |
-| **RTX 4060 Laptop (8 GB)** | Profiling, CUDA graphs, kernels, vLLM control, all measurements if nothing bigger arrives. Target Qwen3-1.7B (or a quantised 4B once Phase 1 has fast matmuls) |
-| **RTX 4090 (24 GB) / 5090 (32 GB)**, if available | Second GPU for the prediction (a different balance point is a real test of the model) and the Qwen3-4B target. A second GPU *strengthens* the result, so mixing GPUs is fine as long as each table names its GPU |
+| **RTX 4090 (24 GB), now available: main GPU** | GPU correctness tests, profiling, CUDA graphs, kernels, vLLM control, all headline measurements. Main target **Qwen3-4B** + Qwen3-0.6B draft (~9 GB of weights; ~11 GB of KV ≈ 45k tokens at 256 KiB/token), with Qwen3-1.7B as a second point |
+| **RTX 4060 Laptop (8 GB)** | Second GPU for checking the prediction (a different memory-bandwidth/compute balance is a real test of the model). Target Qwen3-1.7B. Each table names its GPU |
 
 Memory (bf16, from the model configs; check `config.json`): Qwen3-0.6B ~1.2 GB weights, 112 KiB KV per
 token; Qwen3-1.7B ~3.4 GB, 112 KiB; Qwen3-4B ~8 GB, 144 KiB (36 layers). Target + draft on 8 GB leaves
@@ -168,7 +168,7 @@ baselines**, not results. All speculative benchmarks need `--prompts`.
 
 | Weeks | Phase |
 |---|---|
-| 1 | GPU setup; GPU tests; profiling; SDPA backend check (Phase 1.1–1.2) |
+| 1 | 4090 setup (WSL2); GPU tests on real weights; profiling; SDPA backend check (Phase 1.1–1.2); see `docs/HANDOFF.md` |
 | 2–3 | CUDA graphs, GPU-side metadata, sync removal, chunked prefill, watermark (Phase 1.3–1.6) |
 | 4 | Paged decode kernel; roofline gate; GPU measurement; c; written prediction; vLLM control (Phase 1.5, 2) |
 | 5–6 | n-gram drafter; trained cheap draft (Phase 3) |
